@@ -179,6 +179,71 @@ describe('CRUD de componentes', () => {
     assert.equal(inexistente.statusCode, 404)
   })
 
+  it('resume por categoria e exporta CSV', async () => {
+    const categorias = await app.inject({ method: 'GET', url: '/categorias', headers: auth() })
+    assert.equal(categorias.statusCode, 200)
+    const lista = categorias.json().categorias
+    const resistores = lista.find((c) => c.categoria === 'resistores')
+    assert.ok(resistores)
+    assert.equal(resistores.unidades, 70)
+    assert.ok(lista.some((c) => c.categoria === 'capacitores' && c.itensBaixos >= 1))
+
+    const csv = await app.inject({
+      method: 'GET',
+      url: '/componentes/exportar.csv',
+      headers: auth(),
+    })
+    assert.equal(csv.statusCode, 200)
+    assert.match(csv.headers['content-type'], /text\/csv/)
+    const corpo = csv.payload.replace(/^﻿/, '')
+    const linhas = corpo.split('\n')
+    assert.equal(linhas[0], 'id;nome;categoria;quantidade;precoCentavos;estoqueMinimo;localizacao;baixoEstoque')
+    assert.ok(linhas.some((l) => l.includes('Resistor 220')))
+    assert.ok(linhas.some((l) => l.includes('Capacitor 10uF')))
+  })
+
+  it('importa em lote pulando itens inválidos com relatório', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/componentes/importar',
+      headers: auth(),
+      payload: {
+        componentes: [
+          { nome: 'LED vermelho', categoria: 'leds', quantidade: 40, precoCentavos: 15 },
+          { nome: '', categoria: 'leds', quantidade: 1, precoCentavos: 1 },
+          { nome: 'LED azul', categoria: 'leds', quantidade: 25, precoCentavos: 18 },
+        ],
+      },
+    })
+    assert.equal(res.statusCode, 201)
+    const corpo = res.json()
+    assert.equal(corpo.importados, 2)
+    assert.equal(corpo.erros.length, 1)
+    assert.equal(corpo.erros[0].indice, 1)
+    assert.match(corpo.erros[0].erro, /nome/i)
+
+    const leds = await app.inject({
+      method: 'GET',
+      url: '/componentes?categoria=leds',
+      headers: auth(),
+    })
+    assert.equal(leds.json().total, 2)
+
+    const vazio = await app.inject({
+      method: 'POST',
+      url: '/componentes/importar',
+      headers: auth(),
+      payload: { componentes: [] },
+    })
+    assert.equal(vazio.statusCode, 400)
+
+    const semAuth = await app.inject({
+      method: 'GET',
+      url: '/componentes/exportar.csv',
+    })
+    assert.equal(semAuth.statusCode, 401)
+  })
+
   it('atualiza e remove o componente', async () => {
     const put = await app.inject({
       method: 'PUT',

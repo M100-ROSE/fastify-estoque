@@ -11,6 +11,9 @@ Uma API REST de estoque de componentes eletrônicos feita com **Node.js + Fastif
 - **Estoque mínimo com alerta**: cada componente tem `estoqueMinimo`; quando a quantidade cai a esse nível, ele vem marcado com `baixoEstoque: true`, pode ser filtrado com `?baixo=true` e conta em `itensBaixos` no resumo.
 - **Histórico de movimentações**: cada entrada/saída é registrada — `GET /componentes/:id/movimentacoes` lista delta, quantidade resultante e data/hora.
 - **Paginação**: `GET /componentes?limite=50&deslocamento=0` retorna `total`, `limite` e `deslocamento` junto da fatia pedida.
+- **Resumo por categoria**: `GET /categorias` agrupa itens, unidades, valor e itens baixos por categoria.
+- **Exportar CSV**: `GET /componentes/exportar.csv` (aceita `?categoria=` e `?baixo=true`) baixa a planilha com separador `;` e BOM UTF-8, pronta para o Excel.
+- **Importação em lote**: `POST /componentes/importar` com `{ componentes: [...] }` (máx. 500 itens) cria os válidos (`201`) e devolve relatório `erros: [{ indice, erro }]` dos pulados.
 - Validação de entradas com respostas `400`, não encontrados com `404` e não autorizados com `401`.
 
 Os componentes são os do meu laboratório de robótica: resistores, capacitores, sensores, o ESP32 do drone LITO…

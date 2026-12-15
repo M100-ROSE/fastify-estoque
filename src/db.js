@@ -164,6 +164,80 @@ export function listarMovimentacoes(db, id) {
     }))
 }
 
+/** Resumo agrupado por categoria: itens, unidades, valor e baixos por categoria. */
+export function resumoCategorias(db) {
+  return db
+    .prepare(
+      `SELECT categoria,
+              COUNT(*) AS itens,
+              COALESCE(SUM(quantidade), 0) AS unidades,
+              COALESCE(SUM(quantidade * preco_centavos), 0) AS valor_centavos,
+              SUM(CASE WHEN quantidade <= estoque_minimo THEN 1 ELSE 0 END) AS itens_baixos
+         FROM componentes
+        GROUP BY categoria
+        ORDER BY categoria`,
+    )
+    .all()
+    .map((linha) => ({
+      categoria: linha.categoria,
+      itens: Number(linha.itens),
+      unidades: Number(linha.unidades),
+      valorCentavos: Number(linha.valor_centavos),
+      itensBaixos: Number(linha.itens_baixos),
+    }))
+}
+
+function campoCsv(valor) {
+  const texto = String(valor ?? '')
+  return /[";\n\r]/.test(texto) ? `"${texto.replace(/"/g, '""')}"` : texto
+}
+
+/** Exporta os componentes em CSV (separador ';', BOM UTF-8 para o Excel abrir certo). */
+export function paraCsvComponentes(db, { categoria, somenteBaixo } = {}) {
+  const componentes = listarComponentes(db, { categoria, somenteBaixo })
+  const linhas = ['id;nome;categoria;quantidade;precoCentavos;estoqueMinimo;localizacao;baixoEstoque']
+  for (const c of componentes) {
+    linhas.push(
+      [
+        c.id,
+        campoCsv(c.nome),
+        campoCsv(c.categoria),
+        c.quantidade,
+        c.precoCentavos,
+        c.estoqueMinimo,
+        campoCsv(c.localizacao),
+        c.baixoEstoque ? 'sim' : 'nao',
+      ].join(';'),
+    )
+  }
+  return `\uFEFF${linhas.join('\n')}`
+}
+
+/**
+ * Importa uma lista de componentes em lote.
+ * Itens inválidos são pulados e reportados com o índice original;
+ * os válidos são criados normalmente. Retorna { importados, erros, componentes }.
+ */
+export function importarComponentes(db, itens) {
+  if (!Array.isArray(itens) || itens.length === 0) {
+    throw new Error('Envie um array não vazio de componentes.')
+  }
+  if (itens.length > 500) {
+    throw new Error('Importação limitada a 500 itens por vez.')
+  }
+  const erros = []
+  const componentes = []
+  itens.forEach((item, indice) => {
+    const erro = validarComponente(item)
+    if (erro) {
+      erros.push({ indice, erro })
+    } else {
+      componentes.push(criarComponente(db, item))
+    }
+  })
+  return { importados: componentes.length, erros, componentes }
+}
+
 export function resumoEstoque(db) {
   const linha = db
     .prepare(

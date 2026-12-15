@@ -5,10 +5,13 @@ import {
   buscarComponente,
   criarBanco,
   criarComponente,
+  importarComponentes,
   listarComponentesPaginado,
   listarMovimentacoes,
   movimentar,
+  paraCsvComponentes,
   removerComponente,
+  resumoCategorias,
   resumoEstoque,
   validarComponente,
 } from './db.js'
@@ -67,6 +70,33 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
   })
 
   app.get('/estoque/resumo', protegido, async () => resumoEstoque(db))
+
+  app.get('/categorias', protegido, async () => ({ categorias: resumoCategorias(db) }))
+
+  // Rota estática registrada antes de /componentes/:id para não colidir com o parâmetro.
+  app.get('/componentes/exportar.csv', protegido, async (request, reply) => {
+    const csv = paraCsvComponentes(db, {
+      categoria: request.query.categoria,
+      somenteBaixo: request.query.baixo === 'true',
+    })
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', 'attachment; filename="componentes.csv"')
+      .send(csv)
+  })
+
+  app.post('/componentes/importar', protegido, async (request, reply) => {
+    const itens = Array.isArray(request.body) ? request.body : request.body?.componentes
+    try {
+      const resultado = importarComponentes(db, itens)
+      if (resultado.importados === 0) {
+        return reply.code(400).send({ erro: 'Nenhum componente válido na importação.', ...resultado })
+      }
+      return reply.code(201).send(resultado)
+    } catch (e) {
+      return reply.code(400).send({ erro: e.message })
+    }
+  })
 
   app.get('/componentes/:id/movimentacoes', protegido, async (request, reply) => {
     const componente = buscarComponente(db, Number(request.params.id))
