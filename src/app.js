@@ -5,7 +5,8 @@ import {
   buscarComponente,
   criarBanco,
   criarComponente,
-  listarComponentes,
+  listarComponentesPaginado,
+  listarMovimentacoes,
   movimentar,
   removerComponente,
   resumoEstoque,
@@ -48,12 +49,15 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
 
   const protegido = { preHandler: autenticar }
 
-  app.get('/componentes', protegido, async (request) => ({
-    componentes: listarComponentes(db, {
+  app.get('/componentes', protegido, async (request) =>
+    listarComponentesPaginado(db, {
       categoria: request.query.categoria,
       busca: request.query.busca,
+      somenteBaixo: request.query.baixo === 'true',
+      limite: request.query.limite,
+      deslocamento: request.query.deslocamento,
     }),
-  }))
+  )
 
   app.post('/componentes', protegido, async (request, reply) => {
     const erro = validarComponente(request.body)
@@ -63,6 +67,12 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
   })
 
   app.get('/estoque/resumo', protegido, async () => resumoEstoque(db))
+
+  app.get('/componentes/:id/movimentacoes', protegido, async (request, reply) => {
+    const componente = buscarComponente(db, Number(request.params.id))
+    if (!componente) return reply.code(404).send({ erro: 'Componente não encontrado.' })
+    return { movimentacoes: listarMovimentacoes(db, Number(request.params.id)) }
+  })
 
   app.get('/componentes/:id', protegido, async (request, reply) => {
     const componente = buscarComponente(db, Number(request.params.id))

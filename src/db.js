@@ -15,7 +15,15 @@ export function criarBanco(caminho = ':memory:') {
       categoria TEXT NOT NULL,
       quantidade INTEGER NOT NULL DEFAULT 0,
       preco_centavos INTEGER NOT NULL DEFAULT 0,
-      localizacao TEXT NOT NULL DEFAULT ''
+      localizacao TEXT NOT NULL DEFAULT '',
+      estoque_minimo INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS movimentacoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      componente_id INTEGER NOT NULL,
+      delta INTEGER NOT NULL,
+      quantidade_resultante INTEGER NOT NULL,
+      criado_em TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS usuarios (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,6 +32,11 @@ export function criarBanco(caminho = ':memory:') {
     );
   `)
 
+  // Migração para bancos criados antes do estoque mínimo existir.
+  const colunas = db.prepare('PRAGMA table_info(componentes)').all().map((c) => c.name)
+  if (!colunas.includes('estoque_minimo')) {
+    db.exec('ALTER TABLE componentes ADD COLUMN estoque_minimo INTEGER NOT NULL DEFAULT 0')
+  }
   const existe = db.prepare('SELECT COUNT(*) AS total FROM usuarios').get()
   if (existe.total === 0) {
     db.prepare('INSERT INTO usuarios (usuario, senha_hash) VALUES (?, ?)')
@@ -40,6 +53,8 @@ export function validarComponente(corpo) {
   if (typeof categoria !== 'string' || categoria.trim() === '') return 'Informe a categoria.'
   if (!Number.isInteger(quantidade) || quantidade < 0) return 'Quantidade deve ser um inteiro ≥ 0.'
   if (!Number.isInteger(precoCentavos) || precoCentavos < 0) return 'Preço deve ser um inteiro ≥ 0 (centavos).'
+  const estoqueMinimo = corpo.estoqueMinimo ?? 0
+  if (!Number.isInteger(estoqueMinimo) || estoqueMinimo < 0) return 'Estoque mínimo deve ser um inteiro ≥ 0.'
   return null
 }
 
@@ -52,15 +67,20 @@ function paraComponente(linha) {
     quantidade: linha.quantidade,
     precoCentavos: linha.preco_centavos,
     localizacao: linha.localizacao,
+    estoqueMinimo: linha.estoque_minimo ?? 0,
+    baixoEstoque: linha.quantidade <= (linha.estoque_minimo ?? 0),
   }
 }
 
-export function listarComponentes(db, { categoria, busca } = {}) {
+export function listarComponentes(db, { categoria, busca, somenteBaixo } = {}) {
   const condicoes = []
   const params = []
   if (categoria) {
     condicoes.push('categoria = ?')
     params.push(categoria)
+  }
+  if (somenteBaixo) {
+    condicoes.push('quantidade <= estoque_minimo')
   }
   if (busca) {
     condicoes.push('lower(nome) LIKE lower(?)')
@@ -73,6 +93,19 @@ export function listarComponentes(db, { categoria, busca } = {}) {
   return linhas.map(paraComponente)
 }
 
+/** Lista com paginação: { componentes (fatia), total, limite, deslocamento }. */
+export function listarComponentesPaginado(db, { categoria, busca, somenteBaixo, limite, deslocamento } = {}) {
+  const todos = listarComponentes(db, { categoria, busca, somenteBaixo })
+  const lim = Math.min(200, Math.max(1, Math.round(Number(limite)) || 50))
+  const des = Math.max(0, Math.round(Number(deslocamento)) || 0)
+  return {
+    componentes: todos.slice(des, des + lim),
+    total: todos.length,
+    limite: lim,
+    deslocamento: des,
+  }
+}
+
 export function buscarComponente(db, id) {
   return paraComponente(db.prepare('SELECT * FROM componentes WHERE id = ?').get(id))
 }
@@ -80,9 +113,9 @@ export function buscarComponente(db, id) {
 export function criarComponente(db, dados) {
   const info = db
     .prepare(
-      'INSERT INTO componentes (nome, categoria, quantidade, preco_centavos, localizacao) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO componentes (nome, categoria, quantidade, preco_centavos, localizacao, estoque_minimo) VALUES (?, ?, ?, ?, ?, ?)',
     )
-    .run(dados.nome.trim(), dados.categoria.trim(), dados.quantidade, dados.precoCentavos, dados.localizacao ?? '')
+    .run(dados.nome.trim(), dados.categoria.trim(), dados.quantidade, dados.precoCentavos, dados.localizacao ?? '', dados.estoqueMinimo ?? 0)
   return buscarComponente(db, Number(info.lastInsertRowid))
 }
 
@@ -93,8 +126,8 @@ export function atualizarComponente(db, id, dados) {
   const erro = validarComponente(novo)
   if (erro) throw new Error(erro)
   db.prepare(
-    'UPDATE componentes SET nome = ?, categoria = ?, quantidade = ?, preco_centavos = ?, localizacao = ? WHERE id = ?',
-  ).run(novo.nome.trim(), novo.categoria.trim(), novo.quantidade, novo.precoCentavos, novo.localizacao ?? '', id)
+    'UPDATE componentes SET nome = ?, categoria = ?, quantidade = ?, preco_centavos = ?, localizacao = ?, estoque_minimo = ? WHERE id = ?',
+  ).run(novo.nome.trim(), novo.categoria.trim(), novo.quantidade, novo.precoCentavos, novo.localizacao ?? '', novo.estoqueMinimo ?? 0, id)
   return buscarComponente(db, id)
 }
 
@@ -111,7 +144,24 @@ export function movimentar(db, id, delta) {
   const novaQuantidade = atual.quantidade + delta
   if (novaQuantidade < 0) throw new Error('Estoque insuficiente para essa saída.')
   db.prepare('UPDATE componentes SET quantidade = ? WHERE id = ?').run(novaQuantidade, id)
+  db.prepare(
+    'INSERT INTO movimentacoes (componente_id, delta, quantidade_resultante, criado_em) VALUES (?, ?, ?, ?)',
+  ).run(id, delta, novaQuantidade, new Date().toISOString())
   return buscarComponente(db, id)
+}
+
+/** Histórico de movimentações de um componente, da mais recente à mais antiga. */
+export function listarMovimentacoes(db, id) {
+  return db
+    .prepare('SELECT * FROM movimentacoes WHERE componente_id = ? ORDER BY id DESC')
+    .all(id)
+    .map((linha) => ({
+      id: linha.id,
+      componenteId: linha.componente_id,
+      delta: linha.delta,
+      quantidadeResultante: linha.quantidade_resultante,
+      criadoEm: linha.criado_em,
+    }))
 }
 
 export function resumoEstoque(db) {
@@ -123,9 +173,13 @@ export function resumoEstoque(db) {
          FROM componentes`,
     )
     .get()
+  const baixos = db
+    .prepare('SELECT COUNT(*) AS total FROM componentes WHERE quantidade <= estoque_minimo')
+    .get()
   return {
     itens: Number(linha.itens),
     unidades: Number(linha.unidades),
     valorCentavos: Number(linha.valor_centavos),
+    itensBaixos: Number(baixos.total),
   }
 }
