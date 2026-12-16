@@ -6,14 +6,20 @@ import {
   criarBanco,
   criarComponente,
   importarComponentes,
+  intervaloDoMes,
   listarComponentesPaginado,
   listarMovimentacoes,
+  listarMovimentacoesGerais,
   movimentar,
   paraCsvComponentes,
+  registrarMovimentacao,
   removerComponente,
+  resolverPeriodoMovimentacoes,
   resumoCategorias,
   resumoEstoque,
+  resumoMovimentacoes,
   validarComponente,
+  validarMovimentacao,
 } from './db.js'
 
 const SEGREDO_PADRAO = 'dev-segredo-mude-em-producao'
@@ -52,6 +58,28 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
 
   const protegido = { preHandler: autenticar }
 
+  // Handlers das movimentações, compartilhados entre /componentes/:id/... (nome
+  // atual no projeto) e o alias /itens/:id/... (mesmo contrato).
+  async function listarMovimentacoesDoItem(request, reply, rotuloNaoEncontrado) {
+    const componente = buscarComponente(db, Number(request.params.id))
+    if (!componente) return reply.code(404).send({ erro: rotuloNaoEncontrado })
+    return { movimentacoes: listarMovimentacoes(db, Number(request.params.id)) }
+  }
+
+  async function criarMovimentacaoDoItem(request, reply, rotuloNaoEncontrado) {
+    const componente = buscarComponente(db, Number(request.params.id))
+    if (!componente) return reply.code(404).send({ erro: rotuloNaoEncontrado })
+    const erro = validarMovimentacao(request.body)
+    if (erro) return reply.code(400).send({ erro })
+    try {
+      const movimentacao = registrarMovimentacao(db, Number(request.params.id), request.body)
+      const atualizado = buscarComponente(db, Number(request.params.id))
+      return reply.code(201).send({ ...movimentacao, componente: atualizado, item: atualizado })
+    } catch (e) {
+      return reply.code(e.statusCode ?? 400).send({ erro: e.message })
+    }
+  }
+
   app.get('/componentes', protegido, async (request) =>
     listarComponentesPaginado(db, {
       categoria: request.query.categoria,
@@ -70,6 +98,31 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
   })
 
   app.get('/estoque/resumo', protegido, async () => resumoEstoque(db))
+
+  // Resumo mensal de movimentações: ?mes=AAAA-MM (padrão: mês atual em UTC).
+  app.get('/resumo/movimentacoes', protegido, async (request, reply) => {
+    const mes = request.query.mes ?? new Date().toISOString().slice(0, 7)
+    if (!intervaloDoMes(mes)) {
+      return reply.code(400).send({ erro: 'Parâmetro mes deve estar no formato AAAA-MM.' })
+    }
+    return resumoMovimentacoes(db, mes)
+  })
+
+  // Lista global de movimentações: ?tipo=entrada|saida&de=AAAA-MM-DD&ate=AAAA-MM-DD&itemId=
+  app.get('/movimentacoes', protegido, async (request, reply) => {
+    const periodo = resolverPeriodoMovimentacoes({
+      tipo: request.query.tipo,
+      de: request.query.de,
+      ate: request.query.ate,
+    })
+    if (periodo.erro) return reply.code(400).send({ erro: periodo.erro })
+    return {
+      movimentacoes: listarMovimentacoesGerais(db, {
+        ...periodo,
+        componenteId: request.query.componenteId ?? request.query.itemId,
+      }),
+    }
+  })
 
   app.get('/categorias', protegido, async () => ({ categorias: resumoCategorias(db) }))
 
@@ -98,11 +151,22 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
     }
   })
 
-  app.get('/componentes/:id/movimentacoes', protegido, async (request, reply) => {
-    const componente = buscarComponente(db, Number(request.params.id))
-    if (!componente) return reply.code(404).send({ erro: 'Componente não encontrado.' })
-    return { movimentacoes: listarMovimentacoes(db, Number(request.params.id)) }
-  })
+  app.get('/componentes/:id/movimentacoes', protegido, async (request, reply) =>
+    listarMovimentacoesDoItem(request, reply, 'Componente não encontrado.'),
+  )
+
+  app.post('/componentes/:id/movimentacoes', protegido, async (request, reply) =>
+    criarMovimentacaoDoItem(request, reply, 'Componente não encontrado.'),
+  )
+
+  // Alias /itens/:id/movimentacoes — mesmo contrato, prefixo genérico "itens".
+  app.get('/itens/:id/movimentacoes', protegido, async (request, reply) =>
+    listarMovimentacoesDoItem(request, reply, 'Item não encontrado.'),
+  )
+
+  app.post('/itens/:id/movimentacoes', protegido, async (request, reply) =>
+    criarMovimentacaoDoItem(request, reply, 'Item não encontrado.'),
+  )
 
   app.get('/componentes/:id', protegido, async (request, reply) => {
     const componente = buscarComponente(db, Number(request.params.id))
@@ -125,11 +189,11 @@ export function buildApp({ caminhoBanco = ':memory:', segredo = SEGREDO_PADRAO }
   app.post('/componentes/:id/movimentar', protegido, async (request, reply) => {
     const delta = request.body?.delta
     try {
-      const atualizado = movimentar(db, Number(request.params.id), delta)
+      const atualizado = movimentar(db, Number(request.params.id), delta, request.body?.motivo)
       if (!atualizado) return reply.code(404).send({ erro: 'Componente não encontrado.' })
       return atualizado
     } catch (e) {
-      return reply.code(400).send({ erro: e.message })
+      return reply.code(e.statusCode ?? 400).send({ erro: e.message })
     }
   })
 
